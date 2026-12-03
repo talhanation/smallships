@@ -294,6 +294,12 @@ public abstract class Ship extends Boat {
     /** which way was blocked: +1 ahead, -1 astern, 0 nothing */
     private int obstructedDirection;
 
+    /** what pushed her from outside and still carries her, see updateDrift */
+    private Vec3 drift = Vec3.ZERO;
+    /** her motion at the end of the last tick the drive ran in, see updateDrift */
+    private Vec3 driftBase = Vec3.ZERO;
+    private int driftTick = -1;
+
     private int blockerTick = -1;
     private AABB blockerArea;
     private List<VoxelShape> blockerCache;
@@ -367,6 +373,8 @@ public abstract class Ship extends Boat {
         double heightBeforeVanillaTick = this.getY();
         super.tick();
         if (this.getDamage() != hullDamageBeforeVanillaTick) this.setDamage(hullDamageBeforeVanillaTick);
+        // what friction and collision left of the motion, see updateDrift
+        if (this.driftTick == this.tickCount) this.driftBase = this.getDeltaMovement();
 
         if (!this.level().isClientSide() && (this.parts.isEmpty() || this.tickCount % 20 == 0)) this.updateParts();
         if (!this.level().isClientSide()) this.deckEscape.tick(this.parts);
@@ -887,7 +895,8 @@ public abstract class Ship extends Boat {
                 if (this instanceof Paddleable paddleShip) paddleShip.controlBoatPaddleShip();
             }
             //SET
-            setDeltaMovement(Kalkuel.calculateMotionX(this.getSpeed(), this.getYRot()), getDeltaMovement().y, Kalkuel.calculateMotionZ(this.getSpeed(), this.getYRot()));
+            this.updateDrift();
+            setDeltaMovement(Kalkuel.calculateMotionX(this.getSpeed(), this.getYRot()) + this.drift.x, getDeltaMovement().y, Kalkuel.calculateMotionZ(this.getSpeed(), this.getYRot()) + this.drift.z);
         }
         else {
             setForward(false);
@@ -900,6 +909,48 @@ public abstract class Ship extends Boat {
         // getSpeed(): that one is a scalar along the bow and would turn a
         // sideways shove into forward motion
         setDeltaMovement(getDeltaMovement().add(this.getData(IMPULSE_X), 0.0D, this.getData(IMPULSE_Z)));
+    }
+
+    /**
+     * The drive is absolute: controlShip sets the motion from speed and heading
+     * every tick, where a vanilla boat adds to it. Whatever pushed the ship
+     * since the last tick - flowing water, a current from another mod, a bump -
+     * used to be thrown away with it, so a hull stood still in a stream a boat
+     * drifts down.
+     *
+     * That push is how much the motion changed since the end of the last tick.
+     * It is carried on top of the drive and dies away with the same water
+     * friction as the motion of a boat. The ram impulse is part of the motion
+     * at the end of the tick, so it is never counted twice.
+     */
+    private void updateDrift() {
+        boolean consecutive = this.driftTick == this.tickCount - 1;
+        this.driftTick = this.tickCount;
+        // only the side that moves her knows her motion, see Boat#tick
+        if (!consecutive || !this.isControlledByLocalInstance()) {
+            this.drift = Vec3.ZERO;
+            return;
+        }
+        Vec3 push = this.getDeltaMovement().subtract(this.driftBase);
+        // a hull that ran into something has spent her drift on it
+        double kept = this.horizontalCollision ? 0.0D : ((BoatAccessor) this).getInvFriction();
+        this.drift = new Vec3(this.drift.x * kept + push.x, 0.0D, this.drift.z * kept + push.z);
+    }
+
+    /**
+     * A ship steered from this client is moved by this client alone. The
+     * server keeps her horizontal motion at zero meanwhile and sends that zero
+     * with every hit she takes; updateDrift would read it as a push and stop
+     * her dead. Only the vertical part is taken over, as it always was.
+     */
+    @Override
+    public void lerpMotion(double x, double y, double z) {
+        if (this.level().isClientSide() && this.isControlledByLocalInstance()) {
+            Vec3 motion = this.getDeltaMovement();
+            super.lerpMotion(motion.x, y, motion.z);
+            return;
+        }
+        super.lerpMotion(x, y, z);
     }
 
     /**
