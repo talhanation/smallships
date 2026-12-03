@@ -24,4 +24,8 @@ public interface BoatAccessor {
 
     @Accessor
     boolean isInputDown();
+
+    //Ship#updateDrift
+    @Accessor
+    float getInvFriction();
 }
